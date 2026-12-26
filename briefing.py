@@ -1,6 +1,9 @@
+import html
 import json
 import os
+from datetime import datetime
 import feedparser
+import requests
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -57,6 +60,52 @@ def classificar_manchete(client: genai.Client, titulo: str) -> dict:
 
     return json.loads(resposta.text)
 
+def montar_mensagem(avaliadas: list[dict], nota_minima: int = 3) -> str:
+    """Filtra, ordena e formata as manchetes relevantes em HTML para o Telegram."""
+    relevantes = [item for item in avaliadas if item["nota"] >= nota_minima]
+    relevantes.sort(key=lambda x: x["nota"], reverse=True)
+
+    data_hoje = datetime.now().strftime("%d/%m/%Y")
+    cabecalho = f"<b> Briefing de Economia — {data_hoje}</b>\n"
+
+    if not relevantes:
+        return cabecalho + f"\nNenhuma manchete atingiu nota ≥ {nota_minima} hoje."
+
+    linhas = [
+        cabecalho + f"Selecionadas <b>{len(relevantes)}</b> de {len(avaliadas)} manchetes (nota ≥ {nota_minima}).\n"
+    ]
+
+    for item in relevantes:
+        titulo = html.escape(item["titulo"])
+        motivo = html.escape(item["motivo"])
+        link = html.escape(item["link"], quote=True)
+        linhas.append(
+            f"<b>[{item['nota']}/5]</b> {titulo}\n"
+            f"<i>{motivo}</i>\n"
+            f'<a href="{link}">Ler notícia</a>\n'
+        )
+
+    return "\n".join(linhas)
+
+def enviar_telegram(texto: str) -> None:
+    """Envia a mensagem formatada via Telegram Bot API."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+
+    if not token or not chat_id:
+        raise ValueError("TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID não encontrados no ambiente.")
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": texto,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+
+    resposta = requests.post(url, json=payload, timeout=30)
+    resposta.raise_for_status()
+
 if __name__ == "__main__":
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
@@ -65,7 +114,17 @@ if __name__ == "__main__":
     client = genai.Client(api_key=api_key)
     itens = buscar_manchetes(limite=3)
 
-    for i, manchete in enumerate(itens, start=1):
+    avaliadas = []
+    for manchete in itens:
         resultado = classificar_manchete(client, manchete["titulo"])
-        print(f"{i:02d}. [{resultado['nota']}/5] {manchete['titulo']}")
-        print(f"Motivo: {resultado['motivo']}\n")
+        avaliadas.append({
+            "titulo": manchete["titulo"],
+            "link": manchete["link"],
+            "nota": resultado["nota"],
+            "motivo": resultado["motivo"],
+        })
+
+    mensagem = montar_mensagem(avaliadas, nota_minima=3)
+    print(mensagem)
+    enviar_telegram(mensagem)
+    print("\n Briefing enviado no Telegram!")
