@@ -1,0 +1,10 @@
+# Segredos e ambiente local
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Saídas geradas em execução local
+avaliadas.json
+briefing.md
