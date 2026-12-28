@@ -31,6 +31,7 @@ ESQUEMA = {
 
 def buscar_manchetes(url: str = RSS_URL, limite: int = 15) -> list[dict]:
     """Lê o feed RSS e retorna uma lista de manchetes."""
+    # RSS: formato padronizado/estruturado para distribuir atualizações (como manchetes, links, datas e resumos)
     feed = feedparser.parse(url)
     manchetes = []
 
@@ -54,15 +55,22 @@ def classificar_manchete(client: genai.Client, titulo: str) -> dict:
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=ESQUEMA,
-            temperature=0.0,
+            temperature=0.0, # modelo mais determinístico, reduzir oscilações entre execuções parecidas e manter respostas previsíveis
         ),
     )
 
+    # Retorna dict a partir de string em formato JSON devolvida pelo Gemini
     return json.loads(resposta.text)
 
 def montar_mensagem(avaliadas: list[dict], nota_minima: int = 3) -> str:
     """Filtra, ordena e formata as manchetes relevantes em HTML para o Telegram."""
     relevantes = [item for item in avaliadas if item["nota"] >= nota_minima]
+
+    
+    # Pega cada notícia da lista, olha só para o campo "nota" dela e reordena a lista do maior impacto para o menor
+    # key=lambda x: x["nota"] diz por qual critério comparar dois itens.
+    # lambda extrai x["nota"] para servir de chave de comparação
+    # Por padrão, python ordena do menor pro maior. Com reverse=true, fica do maior pro menor (5, 4, 3)
     relevantes.sort(key=lambda x: x["nota"], reverse=True)
 
     data_hoje = datetime.now().strftime("%d/%m/%Y")
@@ -76,6 +84,7 @@ def montar_mensagem(avaliadas: list[dict], nota_minima: int = 3) -> str:
     ]
 
     for item in relevantes:
+        # html.escape altera caracteres que podem ser confundidos com tags HTML para outros equivalentes
         titulo = html.escape(item["titulo"])
         motivo = html.escape(item["motivo"])
         link = html.escape(item["link"], quote=True)
@@ -85,6 +94,7 @@ def montar_mensagem(avaliadas: list[dict], nota_minima: int = 3) -> str:
             f'<a href="{link}">Ler notícia</a>\n'
         )
 
+    # junta todas as strings da lista linhas em uma única string colocando "\n" entre cada elemento
     return "\n".join(linhas)
 
 def enviar_telegram(texto: str) -> None:
