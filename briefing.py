@@ -15,7 +15,7 @@ load_dotenv()
 RSS_URL = "https://g1.globo.com/rss/g1/economia/"
 MODELO = "gemini-2.5-flash"
 MODELOS_FALLBACK = [MODELO, "gemini-2.5-flash-lite"]
-LIMITE_MANCHETES = 10
+LIMITE_MANCHETES = 25
 TAMANHO_LOTE = 10
 
 ESQUEMA_LOTE = {
@@ -122,7 +122,7 @@ def classificar_lote(client: genai.Client, manchetes: list[dict], tentativas_ext
                         "nota": av["nota"],
                         "motivo": av["motivo"],
                     })
-                    
+
                 return avaliadas
             
             except Exception as exc:
@@ -207,11 +207,9 @@ if __name__ == "__main__":
 
     except Exception as exc:
         data_hoje = datetime.now().strftime("%d/%m/%Y")
-        erro_seguro = html.escape(str(exc))[:300]
         alerta = (
             f"<b>Briefing de Economia — {data_hoje}</b>\n"
             f"Falha ao gerar/classificar o briefing após tentativas de retry.\n"
-            f"<code>{erro_seguro}</code>"
         )
         try:
             enviar_telegram(alerta)
