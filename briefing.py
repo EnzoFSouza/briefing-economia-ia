@@ -2,6 +2,7 @@ import html
 import json
 import os
 from datetime import datetime
+import time
 import feedparser
 import requests
 from dotenv import load_dotenv
@@ -13,6 +14,7 @@ load_dotenv()
 
 RSS_URL = "https://g1.globo.com/rss/g1/economia/"
 MODELO = "gemini-2.5-flash"
+MODELOS_FALLBACK = [MODELO, "gemini-2.5-flash-lite"]
 LIMITE_MANCHETES = 10
 TAMANHO_LOTE = 10
 
@@ -52,8 +54,9 @@ def buscar_manchetes(url: str = RSS_URL, limite: int = 15) -> list[dict]:
 
     return manchetes
 
-def classificar_lote(client: genai.Client, manchetes: list[dict]) -> list[dict]:
-    """Classifica um lote de até 10 manchetes em uma única chamada ao Gemini."""
+def classificar_lote(client: genai.Client, manchetes: list[dict], tentativas_extras: int = 2, delay_segundos: int = 5) -> list[dict]:
+    """Classifica um lote de até 10 manchetes em uma única chamada ao Gemini com retry + fallback de modelo.
+    com retry + fallback de modelo antes de desistir"""
     # Numeramos cada manchete para não perder o vínculo na volta do JSON
     entrada = [
         {"indice": i, "titulo": item["titulo"]}
@@ -66,32 +69,40 @@ def classificar_lote(client: genai.Client, manchetes: list[dict]) -> list[dict]:
         f"Manchetes: {json.dumps(entrada, ensure_ascii=False)}"
     )
 
-    resposta = client.models.generate_content(
-        model=MODELO,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=ESQUEMA_LOTE,
-            temperature=0.0,  # modelo mais determinístico, reduzir oscilações entre execuções parecidas
-        ),
-    )
+    ultimo_erro = None
 
-    # Retorna lista de dicts a partir da string JSON devolvida pelo Gemini
-    avaliacoes = json.loads(resposta.text)
-    mapa = {item["indice"]: item for item in avaliacoes}
+    for modelo_atual in MODELOS_FALLBACK:
+        for tentativa in range(tentativas_extras + 1):
+            try:
+                resposta = client.models.generate_content(
+                    model=modelo_atual,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=ESQUEMA_LOTE,
+                        temperature=0.0, # modelo mais determinístico, reduzir oscilações entre execuções parecidas
+                    ),
+                )
+                avaliacoes = json.loads(resposta.text)
+                mapa = {item["indice"]: item for item in avaliacoes}
 
-    avaliadas = []
-    for i, manchete in enumerate(manchetes):
-        # Fallback seguro caso o modelo omita algum índice do lote
-        av = mapa.get(i, {"nota": 0, "motivo": "Não avaliada no lote."})
-        avaliadas.append({
-            "titulo": manchete["titulo"],
-            "link": manchete["link"],
-            "nota": av["nota"],
-            "motivo": av["motivo"],
-        })
+                avaliadas = []
+                for i, manchete in enumerate(manchetes):
+                    av = mapa.get(i, {"nota": 0, "motivo": "Não avaliada no lote."})
+                    avaliadas.append({
+                        "titulo": manchete["titulo"],
+                        "link": manchete["link"],
+                        "nota": av["nota"],
+                        "motivo": av["motivo"],
+                    })
+                return avaliadas
+            
+            except Exception as exc:
+                ultimo_erro = exc
+                if tentativa < tentativas_extras:
+                    time.sleep(delay_segundos)
 
-    return avaliadas
+    raise RuntimeError(f"Falha ao classificar lote após retries e fallback: {ultimo_erro}")
 
 def montar_mensagem(avaliadas: list[dict], nota_minima: int = 3) -> str:
     """Filtra, ordena e formata as manchetes relevantes em HTML para o Telegram."""
@@ -155,12 +166,29 @@ if __name__ == "__main__":
     client = genai.Client(api_key=api_key)
     itens = buscar_manchetes(limite=LIMITE_MANCHETES)
 
-    avaliadas = []
-    for inicio in range(0, len(itens), TAMANHO_LOTE):
-        lote = itens[inicio : inicio + TAMANHO_LOTE]
-        avaliadas.extend(classificar_lote(client, lote))
+    try:
+        avaliadas = []
+        for inicio in range(0, len(itens), TAMANHO_LOTE):
+            lote = itens[inicio : inicio + TAMANHO_LOTE]
+            avaliadas.extend(classificar_lote(client, lote))
 
-    mensagem = montar_mensagem(avaliadas, nota_minima=3)
-    print(mensagem)
-    enviar_telegram(mensagem)
-    print("\n Briefing enviado no Telegram!")
+        mensagem = montar_mensagem(avaliadas, nota_minima=3)
+        print(mensagem)
+        enviar_telegram(mensagem)
+        print("\n Briefing enviado no Telegram!")
+        
+    except Exception as exc:
+        data_hoje = datetime.now().strftime("%d/%m/%Y")
+        erro_seguro = html.escape(str(exc))[:300]
+        alerta = (
+            f"<b>Briefing de Economia — {data_hoje}</b>\n"
+            f"Falha ao gerar/classificar o briefing após tentativas de retry.\n"
+            f"<code>{erro_seguro}</code>"
+        )
+        try:
+            enviar_telegram(alerta)
+        
+        except Exception:
+            pass
+        
+        raise
