@@ -13,20 +13,29 @@ load_dotenv()
 
 RSS_URL = "https://g1.globo.com/rss/g1/economia/"
 MODELO = "gemini-2.5-flash"
+LIMITE_MANCHETES = 10
+TAMANHO_LOTE = 10
 
-ESQUEMA = {
-    "type": "OBJECT",
-    "properties": {
-        "nota": {
-            "type": "INTEGER",
-            "description": "Relevância de 1 (irrelevante) a 5 (alto impacto para economia e mercados).",
+ESQUEMA_LOTE = {
+    "type": "ARRAY",
+    "items": {
+        "type": "OBJECT",
+        "properties": {
+            "indice": {
+                "type": "INTEGER",
+                "description": "Mesmo índice enviado na lista de manchetes do lote.",
+            },
+            "nota": {
+                "type": "INTEGER",
+                "description": "Relevância de 1 (irrelevante) a 5 (alto impacto para economia e mercados).",
+            },
+            "motivo": {
+                "type": "STRING",
+                "description": "Justificativa curta em uma frase.",
+            },
         },
-        "motivo": {
-            "type": "STRING",
-            "description": "Justificativa curta em uma frase.",
-        },
+        "required": ["indice", "nota", "motivo"],
     },
-    "required": ["nota", "motivo"],
 }
 
 def buscar_manchetes(url: str = RSS_URL, limite: int = 15) -> list[dict]:
@@ -43,24 +52,46 @@ def buscar_manchetes(url: str = RSS_URL, limite: int = 15) -> list[dict]:
 
     return manchetes
 
-def classificar_manchete(client: genai.Client, titulo: str) -> dict:
-    """Envia a manchete para o Gemini e retorna nota e motivo estruturados."""
-    prompt = f"""Classifique a relevância da manchete abaixo para quem acompanha economia e mercados.
-    Use nota de 1 a 5 e um motivo curto.
-    Manchete: {titulo}"""
+def classificar_lote(client: genai.Client, manchetes: list[dict]) -> list[dict]:
+    """Classifica um lote de até 10 manchetes em uma única chamada ao Gemini."""
+    # Numeramos cada manchete para não perder o vínculo na volta do JSON
+    entrada = [
+        {"indice": i, "titulo": item["titulo"]}
+        for i, item in enumerate(manchetes)
+    ]
+
+    prompt = (
+        "Classifique a relevância de cada manchete abaixo para quem acompanha economia e mercados.\n"
+        "Use nota de 1 a 5 e um motivo curto em uma frase. Retorne um item para cada índice.\n"
+        f"Manchetes: {json.dumps(entrada, ensure_ascii=False)}"
+    )
 
     resposta = client.models.generate_content(
         model=MODELO,
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=ESQUEMA,
-            temperature=0.0, # modelo mais determinístico, reduzir oscilações entre execuções parecidas e manter respostas previsíveis
+            response_schema=ESQUEMA_LOTE,
+            temperature=0.0,  # modelo mais determinístico, reduzir oscilações entre execuções parecidas
         ),
     )
 
-    # Retorna dict a partir de string em formato JSON devolvida pelo Gemini
-    return json.loads(resposta.text)
+    # Retorna lista de dicts a partir da string JSON devolvida pelo Gemini
+    avaliacoes = json.loads(resposta.text)
+    mapa = {item["indice"]: item for item in avaliacoes}
+
+    avaliadas = []
+    for i, manchete in enumerate(manchetes):
+        # Fallback seguro caso o modelo omita algum índice do lote
+        av = mapa.get(i, {"nota": 0, "motivo": "Não avaliada no lote."})
+        avaliadas.append({
+            "titulo": manchete["titulo"],
+            "link": manchete["link"],
+            "nota": av["nota"],
+            "motivo": av["motivo"],
+        })
+
+    return avaliadas
 
 def montar_mensagem(avaliadas: list[dict], nota_minima: int = 3) -> str:
     """Filtra, ordena e formata as manchetes relevantes em HTML para o Telegram."""
@@ -122,17 +153,12 @@ if __name__ == "__main__":
         raise ValueError("GEMINI_API_KEY não encontrada. Verifique o arquivo .env.")
 
     client = genai.Client(api_key=api_key)
-    itens = buscar_manchetes(limite=3)
+    itens = buscar_manchetes(limite=LIMITE_MANCHETES)
 
     avaliadas = []
-    for manchete in itens:
-        resultado = classificar_manchete(client, manchete["titulo"])
-        avaliadas.append({
-            "titulo": manchete["titulo"],
-            "link": manchete["link"],
-            "nota": resultado["nota"],
-            "motivo": resultado["motivo"],
-        })
+    for inicio in range(0, len(itens), TAMANHO_LOTE):
+        lote = itens[inicio : inicio + TAMANHO_LOTE]
+        avaliadas.extend(classificar_lote(client, lote))
 
     mensagem = montar_mensagem(avaliadas, nota_minima=3)
     print(mensagem)
