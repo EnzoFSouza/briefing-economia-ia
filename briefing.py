@@ -55,8 +55,7 @@ def buscar_manchetes(url: str = RSS_URL, limite: int = 15) -> list[dict]:
     return manchetes
 
 def classificar_lote(client: genai.Client, manchetes: list[dict], tentativas_extras: int = 2, delay_segundos: int = 5) -> list[dict]:
-    """Classifica um lote de até 10 manchetes em uma única chamada ao Gemini com retry + fallback de modelo.
-    com retry + fallback de modelo antes de desistir"""
+    """Classifica um lote de até 10 manchetes em uma única chamada ao Gemini com retry + fallback de modelo."""
     # Numeramos cada manchete para não perder o vínculo na volta do JSON
     entrada = [
         {"indice": i, "titulo": item["titulo"]}
@@ -83,18 +82,47 @@ def classificar_lote(client: genai.Client, manchetes: list[dict], tentativas_ext
                         temperature=0.0, # modelo mais determinístico, reduzir oscilações entre execuções parecidas
                     ),
                 )
+
+                # Gemini só vê índice e título, devolve índice, nota e motivo
+                # O código reconecta tudo sem depender da ordem da lista devolvida pelo modelo
+                # resposta.text é uma string formatada em JSON
+                # json.loads converte essa string em uma lista de dicionários python
                 avaliacoes = json.loads(resposta.text)
+                # Ex. de avaliacoes:
+                #[
+                #    {"indice": 0, "nota": 4, "motivo": "Impacta juros e inflação."},
+                #    {"indice": 2, "nota": 2, "motivo": "Foco local sem efeito macro."},
+                #]
+
+                # dictionary comprehension que cria um índice de busca rápida: a chave é o índice (INTEGER) e o valor é 
+                # o dicionário inteiro daquela avaliação
+                # lembrando: item["indice"] é um número: 0, 1, 2...
                 mapa = {item["indice"]: item for item in avaliacoes}
+                # Ex. de mapa:
+                #{
+                #    0: {"indice": 0, "nota": 4, "motivo": "Impacta juros e inflação."},
+                #    2: {"indice": 2, "nota": 2, "motivo": "Foco local sem efeito macro."},
+                #}
+
+                # Não utiliza avaliacoes[i] pois se o modelo reordenar a lista ou pular um índice, acessar por posição daria
+                # nota errada ou IndexError. Com mapa, consultamos pelo ID que o modelo devolveu
 
                 avaliadas = []
+                # enumerate(manchetes) entrega o par (i, manchete) -> o índice original (0, 1, 2...) e o dict da notícia (título, link)
                 for i, manchete in enumerate(manchetes):
+                    # se i existe em mapa, pega a avaliação correspondente
+                    # se o modelo não avaliou o índice i, não quebra o programa porque usa fallback como nota: 0
                     av = mapa.get(i, {"nota": 0, "motivo": "Não avaliada no lote."})
+
+                    # monta um novo dicionário unificado
+                    # utiliza os dados originais (titulo, link) e os do LLM (nota, motivo)
                     avaliadas.append({
                         "titulo": manchete["titulo"],
                         "link": manchete["link"],
                         "nota": av["nota"],
                         "motivo": av["motivo"],
                     })
+                    
                 return avaliadas
             
             except Exception as exc:
@@ -176,7 +204,7 @@ if __name__ == "__main__":
         print(mensagem)
         enviar_telegram(mensagem)
         print("\n Briefing enviado no Telegram!")
-        
+
     except Exception as exc:
         data_hoje = datetime.now().strftime("%d/%m/%Y")
         erro_seguro = html.escape(str(exc))[:300]
