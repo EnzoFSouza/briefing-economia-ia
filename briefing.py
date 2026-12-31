@@ -68,8 +68,6 @@ def classificar_lote(client: genai.Client, manchetes: list[dict], tentativas_ext
         f"Manchetes: {json.dumps(entrada, ensure_ascii=False)}"
     )
 
-    ultimo_erro = None
-
     for modelo_atual in MODELOS_FALLBACK:
         for tentativa in range(tentativas_extras + 1):
             try:
@@ -125,12 +123,13 @@ def classificar_lote(client: genai.Client, manchetes: list[dict], tentativas_ext
 
                 return avaliadas
             
-            except Exception as exc:
-                ultimo_erro = exc
+            except Exception:
                 if tentativa < tentativas_extras:
                     time.sleep(delay_segundos)
 
-    raise RuntimeError(f"Falha ao classificar lote após retries e fallback: {ultimo_erro}")
+    raise RuntimeError(
+        "Falha ao classificar lote após retries e fallback."
+    ) from None
 
 def montar_mensagem(avaliadas: list[dict], nota_minima: int = 3) -> str:
     """Filtra, ordena e formata as manchetes relevantes em HTML para o Telegram."""
@@ -167,15 +166,20 @@ def montar_mensagem(avaliadas: list[dict], nota_minima: int = 3) -> str:
     # junta todas as strings da lista linhas em uma única string colocando "\n" entre cada elemento
     return "\n".join(linhas)
 
+
 def enviar_telegram(texto: str) -> None:
-    """Envia a mensagem formatada via Telegram Bot API."""
+    """Envia mensagem via Telegram sem propagar credenciais em exceções."""
+
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
 
     if not token or not chat_id:
-        raise ValueError("TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID não encontrados no ambiente.")
+        raise RuntimeError(
+            "Credenciais do Telegram ausentes no ambiente."
+        )
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
+
     payload = {
         "chat_id": chat_id,
         "text": texto,
@@ -183,8 +187,23 @@ def enviar_telegram(texto: str) -> None:
         "disable_web_page_preview": True,
     }
 
-    resposta = requests.post(url, json=payload, timeout=30)
-    resposta.raise_for_status()
+    try:
+        resposta = requests.post(
+            url,
+            json=payload,
+            timeout=30
+        )
+
+        if not resposta.ok:
+            raise RuntimeError(
+                "Telegram retornou uma resposta HTTP de erro."
+            )
+
+    except requests.RequestException:
+        raise RuntimeError(
+            "Falha na comunicação com o Telegram."
+        ) from None
+
 
 if __name__ == "__main__":
     api_key = os.getenv("GEMINI_API_KEY")
@@ -205,16 +224,23 @@ if __name__ == "__main__":
         enviar_telegram(mensagem)
         print("\n Briefing enviado no Telegram!")
 
-    except Exception as exc:
+    
+    except Exception:
         data_hoje = datetime.now().strftime("%d/%m/%Y")
+
         alerta = (
             f"<b>Briefing de Economia — {data_hoje}</b>\n"
-            f"Falha ao gerar/classificar o briefing após tentativas de retry.\n"
+            "Não foi possível gerar o briefing. "
+            "Verifique os logs de execução."
         )
+
         try:
             enviar_telegram(alerta)
-        
+
         except Exception:
             pass
-        
-        raise
+
+        raise SystemExit(
+            "Falha na execução do briefing. "
+            "Consulte os logs de execução."
+        ) from None

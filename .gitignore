@@ -1,5 +1,8 @@
 # Segredos e ambiente local
 .env
+.env.*
+!.env.example
+
 .venv/
 venv/
 __pycache__/
